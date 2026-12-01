@@ -104,21 +104,37 @@ def parse_minutes(value: str) -> float:
         return 0.0
 
 
-def short_date(iso: str) -> str:
+def parse_espn_stamp(iso: str) -> datetime | None:
+    if not iso:
+        return None
     try:
-        stamp = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(EASTERN)
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(EASTERN)
     except ValueError:
-        return iso[:10]
+        return None
+
+
+def short_date(iso: str) -> str:
+    stamp = parse_espn_stamp(iso)
+    if stamp is None:
+        return iso[:10] if iso else ""
     return stamp.strftime("%-m/%-d")
 
 
+def eastern_date(iso: str) -> str:
+    """Calendar date in America/New_York (not the UTC YYYY-MM-DD prefix)."""
+    stamp = parse_espn_stamp(iso)
+    if stamp is None:
+        return iso[:10] if iso else ""
+    return stamp.date().isoformat()
+
+
 def kickoff_label(iso: str) -> str:
-    stamp = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(EASTERN)
+    stamp = parse_espn_stamp(iso) or datetime.now(EASTERN)
     return stamp.strftime("%a %-I:%M %p ET")
 
 
 def date_label(iso: str) -> str:
-    stamp = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(EASTERN)
+    stamp = parse_espn_stamp(iso) or datetime.now(EASTERN)
     return stamp.strftime("%b %-d")
 
 
@@ -127,16 +143,32 @@ def slate_dates(days: int = 2) -> list[str]:
     return [(start + timedelta(days=offset)).strftime("%Y%m%d") for offset in range(days)]
 
 
+def scoreboard_season(payload: dict) -> dict:
+    """ESPN site scoreboard nests season under leagues[0], not the top level."""
+    for league in payload.get("leagues") or []:
+        season = league.get("season")
+        if isinstance(season, dict) and season.get("year"):
+            return season
+    season = payload.get("season")
+    return season if isinstance(season, dict) else {}
+
+
+def fallback_espn_season_year(now: datetime | None = None) -> int:
+    """ESPN NBA season ids are the calendar year the season ends (2026-27 → 2027)."""
+    stamp = now or datetime.now(EASTERN)
+    return stamp.year + 1 if stamp.month >= 8 else stamp.year
+
+
 def load_scoreboard() -> tuple[list[dict], dict]:
     events = []
-    meta = {}
+    meta: dict = {}
     for day in slate_dates(3):
         payload = http_json(
             f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={day}",
             cache_name=f"scoreboard_{day}.json",
             max_age=1800,
         )
-        meta = payload.get("season") or meta
+        meta = scoreboard_season(payload) or meta
         for event in payload.get("events") or []:
             status = ((event.get("status") or {}).get("type") or {}).get("state")
             if status == "post":
@@ -365,7 +397,7 @@ def load_gamelog(player_id: str, season_year: int) -> list[dict]:
                 game_date = event.get("gameDate") or ""
                 logs.append({
                     "week": short_date(game_date) if game_date else event_id[-4:],
-                    "date": game_date[:10],
+                    "date": eastern_date(game_date) if game_date else "",
                     "opp": opp,
                     "home": event.get("atVs") == "vs",
                     "values": values,
@@ -403,10 +435,12 @@ def build_context(team_profiles: dict[str, dict], players: list[dict]) -> dict:
 
 def main() -> None:
     events, season_meta = load_scoreboard()
-    season_year = int((season_meta or {}).get("year") or datetime.now(EASTERN).year)
-    # ESPN season year for 2026-27 is often 2027; gamelog filter uses display season.
-    gamelog_season = season_year - 1 if season_year > datetime.now(EASTERN).year else season_year
-    print(f"slate events {len(events)} season {season_year} gamelogSeason {gamelog_season}")
+    # ESPN scoreboard + gamelog both use ending-year season ids (2026-27 → 2027).
+    # Do not subtract a year: that pulls the prior completed season's May/June dates.
+    season_year = int((season_meta or {}).get("year") or fallback_espn_season_year())
+    gamelog_season = season_year
+    season_label = (season_meta or {}).get("displayName") or str(season_year)
+    print(f"slate events {len(events)} season {season_label} ({season_year}) gamelogSeason {gamelog_season}")
 
     team_game: dict[str, dict] = {}
     team_ids: dict[str, str] = {}
