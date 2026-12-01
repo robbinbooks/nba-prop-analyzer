@@ -1,6 +1,8 @@
 name: Daily refresh
 
 on:
+  push:
+    branches: [main]
   schedule:
     # Eastern slots: 10am, 1pm, 5pm, 8pm. Each listed twice for EST/EDT.
     - cron: "0 14 * * *"
