@@ -4,15 +4,11 @@ on:
   push:
     branches: [main]
   schedule:
-    # Eastern slots: 10am, 1pm, 5pm, 8pm. Each listed twice for EST/EDT.
-    - cron: "0 14 * * *"
-    - cron: "0 15 * * *"
+    # Free-tier-safe: one Eastern afternoon pull per day (props usually posted by then).
+    # Dual UTC crons + gate keep a single run across EST/EDT.
+    # 1pm ET → 17:00 UTC (EDT) / 18:00 UTC (EST).
     - cron: "0 17 * * *"
     - cron: "0 18 * * *"
-    - cron: "0 21 * * *"
-    - cron: "0 22 * * *"
-    - cron: "0 0 * * *"
-    - cron: "0 1 * * *"
   workflow_dispatch:
 
 permissions:
@@ -29,20 +25,23 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.check.outputs.run }}
+      eastern_date: ${{ steps.check.outputs.eastern_date }}
     steps:
       - id: check
         run: |
+          TZ=America/New_York
+          echo "eastern_date=$(TZ=$TZ date +%F)" >> "$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" != "schedule" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          offset=$(TZ=America/New_York date +%z)
+          offset=$(TZ=$TZ date +%z)
           hour=$(echo "${{ github.event.schedule }}" | awk '{print $2}')
           allowed=""
           if [ "$offset" = "-0400" ]; then
-            allowed="14 17 21 0"
+            allowed="17"
           elif [ "$offset" = "-0500" ]; then
-            allowed="15 18 22 1"
+            allowed="18"
           fi
           if echo " $allowed " | grep -q " $hour "; then
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -63,6 +62,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # Reuse the Eastern-day SportsGameOdds event cache across push/dispatch
+      # so a same-day redeploy does not burn free-tier objects again.
+      - uses: actions/cache@v4
+        with:
+          path: data/raw/sgo_events.json
+          key: sgo-nba-${{ needs.gate.outputs.eastern_date }}
+          restore-keys: |
+            sgo-nba-
       - name: Refresh board and slate
         env:
           SPORTSGAMEODDS_API_KEY: ${{ secrets.SPORTSGAMEODDS_API_KEY }}
